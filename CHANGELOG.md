@@ -134,7 +134,7 @@ and their templates change, so add them again from their templates. Guide:
 
 **Breaking: Eufy Security.** The device no longer needs the eufy-security-ws container; it connects to the eufy
 cloud and the stations itself, through a C# port of part of [eufy-sdk](https://github.com/mega-yfue/eufy-sdk)
-(Apache-2.0, see `NOTICE`). Release as 3.0.0.
+(Apache-2.0, see `NOTICE`).
 
 - Changed: Eufy Security's parameters are `email`, `password` (secret), `countryCode` (default `US`) and `ffmpegPath`
   (default `ffmpeg`); `serviceIp` and `port` are gone, so a configured device fails to start until it is set up
