@@ -263,7 +263,7 @@ public partial class DefaPowerTests
         var pages = Regex.Matches(text, @"\(Page (\d+) / (\d+)\)").Select(m => (m.Groups[1].Value, m.Groups[2].Value)).ToList();
         Assert.IsGreaterThan(3, pages.Count);
         Assert.IsTrue(pages.All(p => p.Item2 == pages.Count.ToString(CultureInfo.InvariantCulture)));
-        Assert.AreEqual(pages.Count, Regex.Matches(text, @"\(Quarter\)").Count, "every page of the session repeats the table header");
+        Assert.AreEqual(pages.Count, Regex.Count(text, @"\(Quarter\)"), "every page of the session repeats the table header");
         AssertPdfStructure(pdf);
     }
 
