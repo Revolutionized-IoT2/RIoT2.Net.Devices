@@ -129,10 +129,97 @@ namespace RIoT2.Net.Devices.Models
     {
         public DateTimeOffset Start { get; set; }
         public double StartMeter { get; set; }
+
+        /// <summary>The session's id, <c>&lt;connector id&gt;-&lt;start in Unix seconds&gt;</c>; null in a state file written before the ledger.</summary>
+        public string? Id { get; set; }
+
+        /// <summary>business or private.</summary>
+        public string? Use { get; set; }
+
+        /// <summary>The charger's own energy of the transaction, the last one read while the car was plugged in.</summary>
+        public double? ChargerEnergy { get; set; }
+
+        /// <summary>The session's quarter-hours with their energy and, once known, their prices; never pruned.</summary>
+        public List<DefaPowerSessionQuarter> Quarters { get; set; } = [];
+    }
+
+    /// <summary>
+    /// A quarter-hour of a charging session: its energy in kWh and, once the spot price is known, the price components frozen
+    /// at that time, in the price series' unit (c/kWh from ElectricityPrice), with VAT.
+    /// </summary>
+    internal sealed class DefaPowerSessionQuarter
+    {
+        public DateTimeOffset Start { get; set; }
+        public double Energy { get; set; }
+
+        /// <summary>Some of the energy was shared over a gap between meter readings longer than two minutes.</summary>
+        public bool Estimated { get; set; }
+
+        public double? Spot { get; set; }
+        public double? Margin { get; set; }
+        public double? Transfer { get; set; }
+        public double? Tax { get; set; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool Priced => Spot != null;
+
+        /// <summary>The price per kWh: spot, margin, transfer and tax.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public double? Price => Spot is double spot ? spot + (Margin ?? 0) + (Transfer ?? 0) + (Tax ?? 0) : null;
+    }
+
+    /// <summary>A finished charging session in a month's ledger, with every quarter-hour and its prices.</summary>
+    internal sealed class DefaPowerLedgerSession
+    {
+        public string Id { get; set; } = "";
+        public string ConnectorId { get; set; } = "";
+        public string ConnectorName { get; set; } = "";
+        public DateTimeOffset Start { get; set; }
+        public DateTimeOffset End { get; set; }
+
+        /// <summary>The meter's increase in kWh.</summary>
+        public double Energy { get; set; }
+
+        /// <summary>The charger's own figure for the transaction, as a cross-check.</summary>
+        public double? ChargerEnergy { get; set; }
+
+        /// <summary>business or private.</summary>
+        public string Use { get; set; } = DefaPowerUses.Private;
+
+        /// <summary>The unit of the prices: c/kWh from ElectricityPrice.</summary>
+        public string? PriceUnit { get; set; }
+
+        public List<DefaPowerSessionQuarter> Quarters { get; set; } = [];
+    }
+
+    /// <summary>A month's finished sessions, kept in <c>Data/defapower-&lt;hash&gt;-sessions-&lt;yyyy-MM&gt;.json</c>.</summary>
+    internal sealed class DefaPowerLedger
+    {
+        /// <summary>The month, yyyy-MM, of the sessions' ends in local time.</summary>
+        public string Month { get; set; } = "";
+        public List<DefaPowerLedgerSession> Sessions { get; set; } = [];
+    }
+
+    /// <summary>What a charging session is for: the company report holds the business ones.</summary>
+    internal static class DefaPowerUses
+    {
+        public const string Business = "business";
+        public const string Private = "private";
+
+        public static readonly IReadOnlyList<string> All = [Business, Private];
     }
 
     /// <summary>A finished charging session.</summary>
     internal sealed record DefaPowerSession(DateTimeOffset Start, DateTimeOffset End, double Energy, double? Cost);
+
+    /// <summary>
+    /// A session's cost in the cost unit, by component. <see cref="Complete"/>: every quarter with energy has a price and the
+    /// quarters hold the session's energy. <see cref="Estimated"/>: some energy was shared over a gap in the readings.
+    /// </summary>
+    internal sealed record DefaPowerCost(double Spot, double Margin, double Transfer, double Tax, bool Complete, bool Estimated)
+    {
+        public double Total => Spot + Margin + Transfer + Tax;
+    }
 
     /// <summary>One electricity price slot, in the price series' unit.</summary>
     internal sealed class DefaPowerPrice
@@ -156,6 +243,11 @@ namespace RIoT2.Net.Devices.Models
         public DateTimeOffset? LastReportedHour { get; set; }
         public DateTimeOffset? LastCostedQuarter { get; set; }
         public DefaPowerOpenSession? Session { get; set; }
+
+        /// <summary>The id and ledger month of the last finished session, which the connector's sessionUse command marks without a car plugged in.</summary>
+        public string? LastSessionId { get; set; }
+        public string? LastSessionMonth { get; set; }
+        public string? LastSessionUse { get; set; }
     }
 
     /// <summary>The device's state file: the connectors' energy accounting and the electricity prices.</summary>

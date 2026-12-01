@@ -15,23 +15,64 @@ using ValueType = RIoT2.Core.ValueType;
 
 namespace RIoT2.Net.Devices.Catalog
 {
-    /// <summary>The <see cref="DefaPower"/> device's parameters: the phone number the DEFA Power app logs in with.</summary>
+    /// <summary>
+    /// The <see cref="DefaPower"/> device's parameters: the phone number the DEFA Power app logs in with, and the tariff and
+    /// report settings of the charging cost report. Prices are in the price series' unit (c/kWh from ElectricityPrice), with VAT.
+    /// </summary>
     public sealed class DefaPowerOptions
     {
         [DeviceParameter("phoneNumber", Required = true,
             Description = "Phone number of the DEFA Power account in international format, e.g. +358401234567; the login code comes to it by SMS")]
         public string PhoneNumber { get; set; } = "";
+
+        [DeviceParameter("marginPrice", Default = "0", Description = "Electricity retailer's margin added to the spot price, c/kWh with VAT")]
+        public double MarginPrice { get; set; }
+
+        [DeviceParameter("transferTariff", Default = "flat", Description = "Transfer (distribution) tariff: flat, or dayNight for a separate night price")]
+        public string TransferTariff { get; set; } = "";
+
+        [DeviceParameter("transferPrice", Default = "0", Description = "Transfer price, c/kWh with VAT; the day price with dayNight")]
+        public double TransferPrice { get; set; }
+
+        [DeviceParameter("transferNightPrice", Default = "0", Description = "Night transfer price with dayNight, c/kWh with VAT")]
+        public double TransferNightPrice { get; set; }
+
+        [DeviceParameter("transferNightStart", Default = "22:00", Description = "Start of the night price, local time HH:mm")]
+        public string TransferNightStart { get; set; } = "";
+
+        [DeviceParameter("transferNightEnd", Default = "07:00", Description = "End of the night price, local time HH:mm")]
+        public string TransferNightEnd { get; set; } = "";
+
+        [DeviceParameter("transferNightStandardTime", Default = "false",
+            Description = "true: the night hours are in standard (winter) time all year, as some distribution companies count them")]
+        public bool TransferNightStandardTime { get; set; }
+
+        [DeviceParameter("electricityTax", Default = "0", Description = "Electricity tax and security of supply fee, c/kWh with VAT")]
+        public double ElectricityTax { get; set; }
+
+        [DeviceParameter("defaultSessionUse", Default = "private", Description = "What a new charging session is until marked: business or private")]
+        public string DefaultSessionUse { get; set; } = "";
+
+        [DeviceParameter("reportHolder", Description = "Shown on the charging cost report, e.g. a name and the car's registration")]
+        public string ReportHolder { get; set; } = "";
+
+        [DeviceParameter("reportNumberFormat", Default = "comma",
+            Description = "Numbers in the reports: comma (decimal comma, ';' between CSV fields) or point (decimal point, ',')")]
+        public string ReportNumberFormat { get; set; } = "";
     }
 
     /// <summary>
     /// DEFA Power EV chargers through the CloudCharge API that the DEFA Power app uses. The device logs in with an SMS
     /// code (the <c>requestSmsCode</c> and <c>login</c> commands) and keeps the login in the Data folder. Per connector it
     /// reports the charger's state, power and meter, works out the energy of every quarter-hour, hour, day and charging
-    /// session from the meter, and their cost from the electricity prices it is given (the <c>prices</c> command). Commands
-    /// start and stop the charging, set the current limit, eco mode and manual schedules, charge now and restart the charger.
+    /// session from the meter, and their cost from the electricity prices it is given (the <c>prices</c> command) and the
+    /// tariff. Every charging session is kept with its quarter-hours and prices in a monthly ledger, marked business or
+    /// private, and the business sessions of a month become a CSV and a PDF report in the node's documents folder.
+    /// Commands start and stop the charging, set the current limit, eco mode and manual schedules, charge now and restart
+    /// the charger.
     /// </summary>
     [RequiresHardware("CloudCharge API")]
-    public class DefaPower : AsyncDeviceBase<DefaPowerOptions>, IDeviceWithConfiguration, IAsyncCommandDevice
+    public partial class DefaPower : AsyncDeviceBase<DefaPowerOptions>, IDeviceWithConfiguration, IAsyncCommandDevice
     {
         // Device report and commands.
         internal const string LoginState = "loginState";
@@ -148,13 +189,16 @@ namespace RIoT2.Net.Devices.Catalog
                 _connectors = [];
                 _publishedSeries.Clear();
             }
+            ResetReports();
         }
 
         protected override async Task StartDeviceAsync(CancellationToken cancellationToken)
         {
+            ConfigureReports();
             _phoneNumber = CloudChargeClient.NormalizePhoneNumber(Options.PhoneNumber);
             _client = new CloudChargeClient(SendAsync, Logger, Time) { RequestInterval = RequestInterval };
             _state = LoadState();
+            SendSessionsReport(Time.GetUtcNow());
 
             if (LoadLogin() is DefaPowerLogin login)
             {
@@ -345,6 +389,7 @@ namespace RIoT2.Net.Devices.Catalog
                 SendStateReports(connector, state);
                 SendEnergyReports(connector, state, sampled);
             }
+            SendSessionsReportIfDue(sampled);
             if (_stateChanged)
                 SaveState();
         }
@@ -418,18 +463,28 @@ namespace RIoT2.Net.Devices.Catalog
             var connected = DefaPowerStates.Connected(connector.ChargingState, connector.Status);
             if (connected == true && state.Session == null)
             {
-                state.Session = new DefaPowerOpenSession { Start = time, StartMeter = meter };
+                state.Session = new DefaPowerOpenSession
+                {
+                    Start = time,
+                    StartMeter = meter,
+                    Id = SessionId(connector.Id, time),
+                    Use = _defaultUse
+                };
                 _stateChanged = true;
+                _sessionsChanged = true;
                 Logger.LogInformation("A car was plugged in to {Connector}.", connector.Name);
             }
             else if (connected == false && state.Session is DefaPowerOpenSession open)
             {
                 var energy = Math.Round(Math.Max(0, meter - open.StartMeter), 3);
-                var cost = DefaPowerEnergy.CostBetween(state, open.Start, time, _state.Prices, _state.PriceUnit);
                 state.Session = null;
                 _stateChanged = true;
-                SendSessionReport(connector, new DefaPowerSession(open.Start, time, energy, cost is double c ? Math.Round(c, 4) : null));
+                var closed = CloseSession(connector, state, open, time, energy);
+                var cost = DefaPowerEnergy.CostOf(closed.Quarters, closed.PriceUnit, closed.Energy);
+                SendSessionReport(connector, new DefaPowerSession(open.Start, time, energy, cost.Complete ? Math.Round(cost.Total, 4) : (double?)null), closed, cost);
             }
+            if (state.Session is DefaPowerOpenSession current)
+                UpdateOpenSession(connector, current);
             return state;
         }
 
@@ -450,11 +505,25 @@ namespace RIoT2.Net.Devices.Catalog
                 case Prices:
                     await SetPricesAsync(value, cancellationToken).ConfigureAwait(false);
                     return;
+                case SessionUse:
+                    await SetSessionUseAsync(value, cancellationToken).ConfigureAwait(false);
+                    return;
+                case CreateReport:
+                    await CreateReportAsync(value, cancellationToken).ConfigureAwait(false);
+                    return;
+                case Recalculate:
+                    await RecalculateAsync(value, cancellationToken).ConfigureAwait(false);
+                    return;
             }
 
             var (connectorId, key) = SplitAddress(command.Address);
             if (connectorId == null)
                 throw new UnknownCommandException(commandId);
+            if (key == SessionUse)
+            {
+                await SetConnectorSessionUseAsync(connectorId, value, cancellationToken).ConfigureAwait(false);
+                return;
+            }
             await ConnectorCommandAsync(commandId, connectorId, key, value, cancellationToken).ConfigureAwait(false);
         }
 
@@ -542,7 +611,9 @@ namespace RIoT2.Net.Devices.Catalog
                     if (_state.Connectors.TryGetValue(connector.Id, out var state))
                         SendCostReports(connector, state, now);
                 }
+                PriceSessions(now);
                 SaveState();
+                SendSessionsReportIfDue(now);
             }
             finally
             {
@@ -695,6 +766,7 @@ namespace RIoT2.Net.Devices.Catalog
             yield return (PausedBy, connector.PausedBy);
             yield return (PausedUntil, connector.PausedBy == null ? null : Iso(connector.PausedUntil));
             yield return (ScheduleOverridden, connector.ScheduleOverridden);
+            yield return (SessionUse, state?.Session?.Use ?? state?.LastSessionUse);
         }
 
         // The charger's own figure for the transaction; without it, the meter's increase since the car was plugged in.
@@ -793,7 +865,7 @@ namespace RIoT2.Net.Devices.Catalog
                 DateTimeOffset? last = null;
                 foreach (var quarter in Due(quarters, state.LastCostedQuarter))
                 {
-                    if (DefaPowerEnergy.QuarterCost(quarter, _state.Prices, _state.PriceUnit) is double cost)
+                    if (DefaPowerEnergy.QuarterCost(quarter, _state.Prices, _state.PriceUnit, _tariff, Time.LocalTimeZone) is double cost)
                         Send(costTemplate, new ValueModel(Math.Round(cost, 4)), quarter.Start, always: true);
                     else if (quarter.Start + DefaPowerEnergy.Quarter > pricedUntil)
                         break;
@@ -807,7 +879,7 @@ namespace RIoT2.Net.Devices.Catalog
             }
 
             if (FindTemplate(connector.Id, CostToday) is ReportTemplate todayTemplate &&
-                DefaPowerEnergy.CostBetween(state, LocalMidnight(now), now, _state.Prices, _state.PriceUnit) is double today)
+                DefaPowerEnergy.CostBetween(state, LocalMidnight(now), now, _state.Prices, _state.PriceUnit, _tariff, Time.LocalTimeZone) is double today)
                 Send(todayTemplate, new ValueModel(Math.Round(today, 4)), now, always: false);
         }
 
@@ -816,12 +888,13 @@ namespace RIoT2.Net.Devices.Catalog
             lastReported is DateTimeOffset last ? finished.Where(x => x.Start > last).ToList() : finished;
 
         // Each session once, time-stamped at its end.
-        private void SendSessionReport(DefaPowerConnector connector, DefaPowerSession session)
+        private void SendSessionReport(DefaPowerConnector connector, DefaPowerSession session, DefaPowerLedgerSession closed, DefaPowerCost cost)
         {
             Logger.LogInformation("{Connector} charging session ended: {Energy} kWh in {Minutes} min.", connector.Name,
                 session.Energy.ToString(CultureInfo.InvariantCulture), Minutes(session));
             if (FindTemplate(connector.Id, Session) is not ReportTemplate template)
                 return;
+            var priced = cost.Total != 0 || closed.Quarters.Any(x => x.Priced);
             var value = new Dictionary<string, object?>
             {
                 ["start"] = Iso(session.Start),
@@ -829,7 +902,14 @@ namespace RIoT2.Net.Devices.Catalog
                 ["durationMinutes"] = Minutes(session),
                 ["energy"] = session.Energy,
                 ["cost"] = session.Cost,
-                ["costUnit"] = session.Cost == null ? null : DefaPowerEnergy.CostUnit(_state.PriceUnit)
+                ["costUnit"] = priced ? DefaPowerEnergy.CostUnit(closed.PriceUnit) : null,
+                ["id"] = closed.Id,
+                ["use"] = closed.Use,
+                ["complete"] = cost.Complete,
+                ["spotCost"] = priced ? Math.Round(cost.Spot, 4) : null,
+                ["marginCost"] = priced ? Math.Round(cost.Margin, 4) : null,
+                ["transferCost"] = priced ? Math.Round(cost.Transfer, 4) : null,
+                ["taxCost"] = priced ? Math.Round(cost.Tax, 4) : null
             };
             Send(template, new ValueModel(value), session.End, always: true);
         }
@@ -1000,6 +1080,7 @@ namespace RIoT2.Net.Devices.Catalog
                     Schema = Choices(_loginStates)
                 }
             };
+            reports.AddRange(LedgerReports());
             var commands = DeviceCommands().ToList();
             var configuration = new DeviceConfiguration
             {
@@ -1070,6 +1151,8 @@ namespace RIoT2.Net.Devices.Catalog
                 Model = null,
                 Schema = prices
             };
+            foreach (var command in LedgerCommands())
+                yield return command;
         }
 
         private static IEnumerable<ReportTemplate> ConnectorReports(DefaPowerConnector connector)
@@ -1098,10 +1181,18 @@ namespace RIoT2.Net.Devices.Catalog
                 ["durationMinutes"] = ValueSchema.Integer("min"),
                 ["energy"] = ValueSchema.Number("kWh", ValueSemantics.Energy),
                 ["cost"] = ValueSchema.Number(),
-                ["costUnit"] = ValueSchema.Text()
+                ["costUnit"] = ValueSchema.Text(),
+                ["id"] = ValueSchema.Text(),
+                ["use"] = Choices(DefaPowerUses.All),
+                ["complete"] = ValueSchema.Boolean(),
+                ["spotCost"] = ValueSchema.Number(),
+                ["marginCost"] = ValueSchema.Number(),
+                ["transferCost"] = ValueSchema.Number(),
+                ["taxCost"] = ValueSchema.Number()
             }));
             yield return Report(connector, CostQuarter, "cost per quarter-hour", ValueType.Number, 0, ValueSchema.Number("€"), "€");
             yield return Report(connector, CostToday, "cost today", ValueType.Number, 0, ValueSchema.Number("€"), "€");
+            yield return Report(connector, SessionUse, "session use", ValueType.Text, DefaPowerUses.Private, Choices(DefaPowerUses.All));
             if (connector.EcoModeCapable)
             {
                 yield return Report(connector, EcoMode, "eco mode", ValueType.Boolean, connector.EcoMode ?? false, ValueSchema.Boolean());
@@ -1137,6 +1228,7 @@ namespace RIoT2.Net.Devices.Catalog
             if (connector.EcoModeCapable || connector.ManualSchedulesCapable)
                 yield return Command(connector, ChargeNow, "charge now", ValueType.Boolean, true, ValueSchema.Boolean());
             yield return Command(connector, Restart, "restart", ValueType.Text, "soft", Choices(_restartTypes));
+            yield return Command(connector, SessionUse, "mark session business or private", ValueType.Text, DefaPowerUses.Business, Choices(DefaPowerUses.All));
         }
 
         private static ValueSchema Choices(IReadOnlyList<string> names)

@@ -170,6 +170,42 @@ public class DeviceLifecycleTests
     }
 
     [TestMethod]
+    public async Task MessagingAttachesDocumentsByNameOnly()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "riot2-mail-" + Guid.NewGuid().ToString("N"));
+        var documents = Path.Combine(folder, "documents");
+        Directory.CreateDirectory(documents);
+        await File.WriteAllTextAsync(Path.Combine(documents, "report.csv"), "a;b");
+        await File.WriteAllTextAsync(Path.Combine(folder, "secret.txt"), "secret");
+        try
+        {
+            var device = new TestMessaging { DocumentsDirectory = documents };
+            device.Initialize(Configuration(new() { ["smtp_Server"] = "smtp.invalid", ["smtp_User"] = "riot2@example.com", ["smtp_Password"] = "pw" },
+                commands: [new CommandTemplate { Id = "mail", Address = "mail" }]));
+            await device.StartAsync(CancellationToken.None);
+
+            using var cancel = new CancellationTokenSource();
+            var send = device.ExecuteCommandAsync("mail", """{"to":"a@example.com","subject":"s","body":"b","attachments":["report.csv"]}""", cancel.Token);
+            // The attachment is read asynchronously before the mail reaches the SMTP stand-in.
+            for (var i = 0; i < 500 && device.Sent.IsEmpty && !send.IsCompleted; i++)
+                await Task.Delay(10);
+            var attachment = device.Sent.Single().Attachments.Single();
+            Assert.AreEqual(("report.csv", "text/csv"), (attachment.Name, attachment.ContentType.MediaType));
+            await cancel.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => send);
+
+            foreach (var name in new[] { "../secret.txt", "..\\\\secret.txt", "missing.csv" })
+                await Assert.ThrowsAsync<Exception>(() => device.ExecuteCommandAsync("mail",
+                    $$"""{"to":"a@example.com","subject":"s","body":"b","attachments":["{{name}}"]}""", CancellationToken.None), name);
+            Assert.HasCount(1, device.Sent, "no mail without its attachments");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public async Task AzureRelayAwaitsItsListenerAndStopsEvenWhenItNeverStarted()
     {
         var relay = new FakeRelay();

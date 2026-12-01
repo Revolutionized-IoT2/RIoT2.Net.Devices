@@ -23,6 +23,10 @@ namespace RIoT2.Net.Devices.Catalog
 
         [DeviceParameter("vat", Description = "VAT percent added to the price")]
         public double Vat { get; set; }
+
+        [DeviceParameter("negativePriceVat", Default = "true",
+            Description = "false: no VAT on negative prices, as many exchange-price electricity contracts bill them")]
+        public bool NegativePriceVat { get; set; } = true;
     }
 
     /// <summary>
@@ -46,6 +50,7 @@ namespace RIoT2.Net.Devices.Catalog
         private string? _domain = "";
         private string? _endpoint = "";
         private double _vat = 0.0d;
+        private bool _negativePriceVat = true;
         private List<PriceSlot> _prices = [];
         private DateTimeOffset _issuedAt;
         private DateTimeOffset _lastAttempt = DateTimeOffset.MinValue;
@@ -66,6 +71,7 @@ namespace RIoT2.Net.Devices.Catalog
             _domain = Options.Domain;
             _endpoint = Options.Endpoint;
             _vat = Options.Vat;
+            _negativePriceVat = Options.NegativePriceVat;
         }
 
         protected override async Task StartDeviceAsync(CancellationToken cancellationToken)
@@ -200,10 +206,13 @@ namespace RIoT2.Net.Devices.Catalog
         private static string Unit(ReportTemplate template) =>
             template.Parameters != null && template.Parameters.TryGetValue("unit", out var unit) && !string.IsNullOrWhiteSpace(unit) ? unit : "c/kWh";
 
-        /// <summary>EUR/MWh to c/kWh, with VAT, rounded to the template's precision (2 by default, -1 for none).</summary>
+        /// <summary>
+        /// EUR/MWh to c/kWh, with VAT (not on a negative price unless negativePriceVat), rounded to the template's precision
+        /// (2 by default, -1 for none).
+        /// </summary>
         private decimal Convert(decimal rawPrice, ReportTemplate template)
         {
-            if (_vat != 0.0d) //Add VAT
+            if (_vat != 0.0d && (rawPrice >= 0 || _negativePriceVat)) //Add VAT
             {
                 var vatPercentage = decimal.Divide((decimal)_vat, 100);
                 vatPercentage += 1.0M;

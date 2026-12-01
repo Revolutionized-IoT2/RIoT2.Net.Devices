@@ -92,9 +92,26 @@ first start, which the device saw only in part, isn't reported. A session starts
 in and ends when it is unplugged; its energy is the meter's increase. For the costs, forward
 ElectricityPrice's `prices` report to the `prices` command with a workflow (when the report changes);
 the device keeps three days of prices. Prices in c/kWh (ElectricityPrice's unit, with its `vat`) give
-costs in euros. They are spot prices: the transfer fee and margins aren't included. Quarter-hours that
-ended before the prices came get their cost when they come. Core has no EV charger device type for
-Matter, so the chargers aren't bridged.
+costs in euros. The cost of a quarter-hour is its energy times the spot price plus the tariff's
+`marginPrice`, transfer price (`transferPrice`, or with `transferTariff` `dayNight` the
+`transferNightPrice` between `transferNightStart` and `transferNightEnd`) and `electricityTax`, all in
+c/kWh with VAT; they are 0 by default. Quarter-hours that ended before the prices came get their cost
+when they come.
+
+Every charging session keeps its own quarter-hours, however long it lasts, with their energy and the
+prices frozen when the spot price comes; a finished session is kept with them in
+`Data/defapower-<hash of the phone number>-sessions-<yyyy-MM>.json`, by the month it ended in (local
+time). A session is `private` until marked `business` (or the other way round with
+`defaultSessionUse`): the connector's `sessionUse` command marks the open session, or the last one
+when no car is plugged in, and the device's `sessionUse` command marks any session by its id from the
+`sessions` report. `createReport` writes a month's business sessions into the node's documents folder
+as a CSV (one row per charged quarter-hour) and a PDF, and reports their names in `monthlyReport`; a
+workflow can mail them with the Messaging device. `recalculate` prices a month again with the tariff
+as it is now, for a tariff that was wrong. Quarter-hours whose energy was shared over a gap of over
+two minutes between readings (the node or CloudCharge was down) are marked estimated. Setup and the
+monthly mail:
+[ev-charging-report.md](https://github.com/Revolutionized-IoT2/.github/blob/main/docs/guides/ev-charging-report.md).
+Core has no EV charger device type for Matter, so the chargers aren't bridged.
 
 Harvia has no public API; the device uses the MyHarvia cloud of Xenio WiFi panels (CX110, CX170,
 CX001WIFI) as the MyHarvia app does, following the Home Assistant integrations

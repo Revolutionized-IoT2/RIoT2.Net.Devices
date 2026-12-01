@@ -16,7 +16,7 @@ namespace RIoT2.Net.Devices.Tests;
 
 /// <summary>The DEFA Power device against a scripted CloudCharge API; nothing reaches CloudCharge.</summary>
 [TestClass]
-public class DefaPowerTests
+public partial class DefaPowerTests
 {
     private const string Connector = "C1";
     private const string Code = "123456";
@@ -305,8 +305,10 @@ public class DefaPowerTests
 
         Assert.AreEqual(typeof(DefaPower).FullName, template.ClassFullName);
         CollectionAssert.AreEquivalent(new[] { "phoneNumber" }, template.DeviceParameters.Keys.ToArray());
-        Assert.AreEqual(DefaPower.LoginState, template.ReportTemplates.Single().Address);
-        CollectionAssert.AreEqual(new[] { DefaPower.RequestSmsCode, DefaPower.Login, DefaPower.RefreshAddress, DefaPower.Prices },
+        CollectionAssert.AreEqual(new[] { DefaPower.LoginState, DefaPower.Sessions, DefaPower.MonthlyReport },
+            template.ReportTemplates.Select(r => r.Address).ToArray());
+        CollectionAssert.AreEqual(new[] { DefaPower.RequestSmsCode, DefaPower.Login, DefaPower.RefreshAddress, DefaPower.Prices,
+            DefaPower.SessionUse, DefaPower.CreateReport, DefaPower.Recalculate },
             template.CommandTemplates!.Select(c => c.Address).ToArray());
         Assert.AreEqual(ValueType.Entity, template.CommandTemplates!.Single(c => c.Address == DefaPower.Prices).Type);
     }
@@ -414,9 +416,17 @@ public class DefaPowerTests
         await device.ExecuteCommandAsync(DefaPower.Login, Code, CancellationToken.None);
     }
 
-    private TestDefaPower Device(FakeCloudCharge api, ManualTime time, List<ReportTemplate>? reports = null, List<CommandTemplate>? commands = null)
+    private TestDefaPower Device(FakeCloudCharge api, ManualTime time, List<ReportTemplate>? reports = null, List<CommandTemplate>? commands = null,
+        Dictionary<string, string>? parameters = null)
     {
-        var device = new TestDefaPower(api) { DataDirectory = _dataDirectory, Time = time, RunLoop = false, RequestInterval = TimeSpan.Zero };
+        var device = new TestDefaPower(api)
+        {
+            DataDirectory = _dataDirectory,
+            DocumentsDirectory = Path.Combine(_dataDirectory, "documents"),
+            Time = time,
+            RunLoop = false,
+            RequestInterval = TimeSpan.Zero
+        };
         var deviceReports = new List<ReportTemplate> { new() { Id = DefaPower.LoginState, Address = DefaPower.LoginState } };
         var deviceCommands = new[] { DefaPower.RequestSmsCode, DefaPower.Login, DefaPower.RefreshAddress, DefaPower.Prices }
             .Select(x => new CommandTemplate { Id = x, Address = x }).ToList();
@@ -424,7 +434,7 @@ public class DefaPowerTests
         {
             Id = "device",
             Name = "DEFA Power",
-            DeviceParameters = new() { ["phoneNumber"] = "+358 40 123 4567" },
+            DeviceParameters = new(parameters ?? []) { ["phoneNumber"] = "+358 40 123 4567" },
             ReportTemplates = [.. deviceReports, .. reports ?? []],
             CommandTemplates = [.. deviceCommands, .. commands ?? []]
         });

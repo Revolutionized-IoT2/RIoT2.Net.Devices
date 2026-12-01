@@ -31,6 +31,9 @@ namespace RIoT2.Net.Devices.Services.DefaPower
         /// <summary>How long the electricity prices are kept.</summary>
         public static readonly TimeSpan KeepPrices = TimeSpan.FromDays(3);
 
+        /// <summary>A gap between meter readings longer than this makes the session quarters it is shared into estimated.</summary>
+        public static readonly TimeSpan EstimateGap = TimeSpan.FromMinutes(2);
+
         public static DateTimeOffset QuarterStart(DateTimeOffset time) => Floor(time, Quarter);
 
         public static DateTimeOffset HourStart(DateTimeOffset time) => Floor(time, Hour);
@@ -61,6 +64,8 @@ namespace RIoT2.Net.Devices.Services.DefaPower
                 result = DefaPowerSample.MeterReset;
             }
             Share(state, previousTime, time, delta);
+            if (state.Session is DefaPowerOpenSession session)
+                ShareSession(session, previousTime, time, delta);
             state.SampleTime = time;
             state.SampleMeter = meter;
             Prune(state, time);
@@ -103,6 +108,35 @@ namespace RIoT2.Net.Devices.Services.DefaPower
             return oldest;
         }
 
+        // The session's own quarters, never pruned: a session longer than the 48 hours of quarters keeps all of its energy.
+        private static void ShareSession(DefaPowerOpenSession session, DateTimeOffset from, DateTimeOffset to, double energy)
+        {
+            var total = (to - from).TotalSeconds;
+            var estimated = energy > 0 && to - from > EstimateGap;
+            for (var start = QuarterStart(from); start < to; start += Quarter)
+            {
+                var overlap = (Min(start + Quarter, to) - Max(start, from)).TotalSeconds;
+                if (overlap < 0)
+                    continue;
+                var quarter = SessionQuarterAt(session.Quarters, start);
+                quarter.Energy += energy * overlap / total;
+                if (estimated && overlap > 0)
+                    quarter.Estimated = true;
+            }
+        }
+
+        private static DefaPowerSessionQuarter SessionQuarterAt(List<DefaPowerSessionQuarter> quarters, DateTimeOffset start)
+        {
+            if (quarters.Count > 0 && quarters[^1].Start == start)
+                return quarters[^1];
+            var index = quarters.FindIndex(x => x.Start >= start);
+            if (index >= 0 && quarters[index].Start == start)
+                return quarters[index];
+            var added = new DefaPowerSessionQuarter { Start = start };
+            quarters.Insert(index < 0 ? quarters.Count : index, added);
+            return added;
+        }
+
         private static void Prune(DefaPowerConnectorState state, DateTimeOffset now)
         {
             var oldest = QuarterStart(now - Keep);
@@ -134,27 +168,82 @@ namespace RIoT2.Net.Devices.Services.DefaPower
         public static double? PriceOf(IReadOnlyList<DefaPowerPrice> prices, DateTimeOffset start, DateTimeOffset end) =>
             prices.LastOrDefault(x => x.Start <= start && end <= x.End)?.Price;
 
-        /// <summary>The cost of a quarter in the cost unit, or null without a price.</summary>
-        public static double? QuarterCost(DefaPowerQuarter quarter, IReadOnlyList<DefaPowerPrice> prices, string? priceUnit) =>
-            PriceOf(prices, quarter.Start, quarter.Start + Quarter) is double price ? quarter.Energy * price * CostFactor(priceUnit) : null;
+        /// <summary>The cost of a quarter in the cost unit, with the tariff's margin, transfer and tax; null without a price.</summary>
+        public static double? QuarterCost(DefaPowerQuarter quarter, IReadOnlyList<DefaPowerPrice> prices, string? priceUnit,
+            DefaPowerTariff tariff, TimeZoneInfo zone) =>
+            PriceOf(prices, quarter.Start, quarter.Start + Quarter) is double price
+                ? quarter.Energy * (price + tariff.Margin + tariff.TransferAt(quarter.Start, zone) + tariff.Tax) * CostFactor(priceUnit)
+                : null;
 
         /// <summary>
         /// The cost of the quarters from <paramref name="start"/>'s quarter until <paramref name="end"/>; null when a quarter
         /// with energy has no price.
         /// </summary>
         public static double? CostBetween(DefaPowerConnectorState state, DateTimeOffset start, DateTimeOffset end,
-            IReadOnlyList<DefaPowerPrice> prices, string? priceUnit)
+            IReadOnlyList<DefaPowerPrice> prices, string? priceUnit, DefaPowerTariff tariff, TimeZoneInfo zone)
         {
             var first = QuarterStart(start);
             double cost = 0;
             foreach (var quarter in state.Quarters.Where(x => x.Start >= first && x.Start < end))
             {
-                if (QuarterCost(quarter, prices, priceUnit) is double value)
+                if (QuarterCost(quarter, prices, priceUnit, tariff, zone) is double value)
                     cost += value;
                 else if (quarter.Energy > 0)
                     return null;
             }
             return cost;
+        }
+
+        /// <summary>
+        /// Freezes the prices of the session quarters that have none yet and whose spot price is known: the spot price and the
+        /// tariff's margin, transfer and tax as they are now. Returns whether a quarter got its prices.
+        /// </summary>
+        public static bool PriceQuarters(IEnumerable<DefaPowerSessionQuarter> quarters, IReadOnlyList<DefaPowerPrice> prices,
+            DefaPowerTariff tariff, TimeZoneInfo zone)
+        {
+            var changed = false;
+            foreach (var quarter in quarters.Where(x => !x.Priced))
+            {
+                if (PriceOf(prices, quarter.Start, quarter.Start + Quarter) is not double spot)
+                    continue;
+                quarter.Spot = spot;
+                Apply(quarter, tariff, zone);
+                changed = true;
+            }
+            return changed;
+        }
+
+        /// <summary>Sets a priced quarter's margin, transfer and tax from <paramref name="tariff"/>; the spot price stays.</summary>
+        public static void Apply(DefaPowerSessionQuarter quarter, DefaPowerTariff tariff, TimeZoneInfo zone)
+        {
+            quarter.Margin = tariff.Margin;
+            quarter.Transfer = tariff.TransferAt(quarter.Start, zone);
+            quarter.Tax = tariff.Tax;
+        }
+
+        /// <summary>A session's cost by component, in the cost unit, from its priced quarters.</summary>
+        public static DefaPowerCost CostOf(IReadOnlyCollection<DefaPowerSessionQuarter> quarters, string? priceUnit, double? energy = null)
+        {
+            var factor = CostFactor(priceUnit);
+            double spot = 0, margin = 0, transfer = 0, tax = 0;
+            var complete = true;
+            foreach (var quarter in quarters)
+            {
+                if (!quarter.Priced)
+                {
+                    complete &= quarter.Energy <= 0;
+                    continue;
+                }
+                spot += quarter.Energy * quarter.Spot!.Value * factor;
+                margin += quarter.Energy * (quarter.Margin ?? 0) * factor;
+                transfer += quarter.Energy * (quarter.Transfer ?? 0) * factor;
+                tax += quarter.Energy * (quarter.Tax ?? 0) * factor;
+            }
+            // The quarters hold all of the session's energy unless the session started before the device kept them.
+            var shared = quarters.Sum(x => x.Energy);
+            if (energy is double total && Math.Abs(total - shared) > 0.01)
+                complete = false;
+            return new DefaPowerCost(spot, margin, transfer, tax, complete, quarters.Any(x => x.Estimated && x.Energy > 0));
         }
 
         private static readonly string[] _subunits = ["c/", "ct", "cent", "snt", "øre", "öre"];

@@ -5,6 +5,44 @@ uploads a plugin zip as a GitHub release asset.
 
 ## [Unreleased]
 
+**New: EV charging cost report** (additive; needs a node with RIoT2.Core 2.5.0; guide:
+[ev-charging-report.md](https://github.com/Revolutionized-IoT2/.github/blob/main/docs/guides/ev-charging-report.md)).
+
+- Added (DEFA Power): the tariff. `marginPrice`, `transferTariff` (`flat` or `dayNight`), `transferPrice`,
+  `transferNightPrice`, `transferNightStart` and `transferNightEnd` (local `HH:mm`, default `22:00`-`07:00`),
+  `transferNightStandardTime` (night hours in standard time all year) and `electricityTax`, in the price series' unit
+  (c/kWh) with VAT. Each quarter-hour costs its energy times spot + margin + transfer + tax; `costQuarter`, `costToday`
+  and the `session` cost include them (all `0` by default, so the costs are unchanged until they are set). A wrong value
+  stops the start with a message that names the parameter.
+- Added (DEFA Power): the session ledger. Every charging session keeps its own quarter-hours, never pruned, with their
+  energy and the prices frozen when the spot price is known; quarter-hours whose energy was shared over a gap of over 2
+  minutes between readings are `estimated`. A finished session is kept with its quarter-hours in
+  `Data/defapower-<hash>-sessions-<yyyy-MM>.json` (the month it ended in, local time). Prices that come late are filled
+  in for the sessions of the last three days.
+- Added (DEFA Power): sessions are `business` or `private` (`defaultSessionUse`, default `private`). The device command
+  `sessionUse` (`{ "id", "use" }`) and the connector command `sessionUse` (`business` or `private`: the open session, or
+  without a car plugged in the last one) mark them; the connector report `sessionUse` shows it.
+- Added (DEFA Power): the device report `sessions`: this and last month's sessions (`id`, `connector`, `start`, `end`,
+  `open`, `energy`, `cost`, `costUnit`, `use`, `complete`, `estimated`) and the report files of those months
+  (`documents`).
+- Added (DEFA Power): the command `createReport` (`previous`, `current` or `yyyy-MM`) writes the month's business sessions
+  to the node's documents folder as `charging-<yyyy-MM>-<id>.csv` (one row per charged quarter-hour: energy, spot,
+  margin, transfer, tax, price, cost, estimated; UTF-8 with a byte order mark) and `.pdf` (a summary with totals by
+  component and every session's quarter-hours), and sends the device report `monthlyReport` (`month`, `csv`, `pdf`,
+  `attachments`, `sessions`, `energy`, `cost`, `costUnit`, `complete`). `reportHolder` is printed on it;
+  `reportNumberFormat` is `comma` (decimal comma, `;` in the CSV) or `point`. A report already created is written again
+  when one of its sessions is marked or priced. The PDF is written by a small built-in writer with the PDF standard fonts:
+  no new dependency.
+- Added (DEFA Power): the command `recalculate` (`previous`, `current` or `yyyy-MM`) prices a month's quarter-hours again
+  with the tariff as it is now; the spot prices stay.
+- Changed (DEFA Power): the `session` report also has `id`, `use`, `complete`, `spotCost`, `marginCost`, `transferCost`
+  and `taxCost`; `costUnit` is set whenever any quarter-hour has a price.
+- Added (ElectricityPrice): `negativePriceVat` (default `true`, as before); `false` adds no VAT to negative prices, as
+  many exchange-price contracts bill them.
+- Added (Messaging): the `mail` command's `attachments`: file names in the node's documents folder (`Data/documents`),
+  at most 10 MB together. A name that isn't a plain file name, or a missing file, fails the command.
+- Changed: built on RIoT2.Core 2.5.0 (`NodeDocuments`).
+
 **New: voice satellites** (additive; released as 3.1.0, after 3.0.0).
 
 - Added: **Voice satellite** (`VoiceSatellite`), a Wyoming voice satellite such as an Amazon Echo running

@@ -26,7 +26,8 @@ public class DeviceOptionsTests
         [typeof(MyUplink), "clientId,clientSecret,language,extraParameters,offsetParameter,baseTemperature,degreesPerStep", "clientSecret"],
         [typeof(Themo), "email,password", "password"],
         [typeof(Govee), "apiKey,devices,temperatureUnit,endpoint", "apiKey"],
-        [typeof(DefaPower), "phoneNumber", ""],
+        [typeof(DefaPower), "phoneNumber,marginPrice,transferTariff,transferPrice,transferNightPrice,transferNightStart,transferNightEnd," +
+            "transferNightStandardTime,electricityTax,defaultSessionUse,reportHolder,reportNumberFormat", ""],
         [typeof(Miele), "clientId,clientSecret,email,password,country,authorizationCode,redirectUri,language", "clientSecret,password,authorizationCode"],
         [typeof(Harvia), "email,password,heaterPower,readyTemperature", "password"],
         [typeof(WeatherForecast), "provider,latitude,longitude,fmiPlace,forecastHours,endpoint", ""],

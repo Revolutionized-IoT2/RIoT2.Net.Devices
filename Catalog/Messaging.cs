@@ -58,8 +58,38 @@ namespace RIoT2.Net.Devices.Catalog
             else if (command.Address.ToLower() == "mail") 
             {
                 var msg = Json.Deserialize<MailMsg>(value)!;
-                await sendMail(msg.GetMailMessage(Options.SmtpUser), cancellationToken).ConfigureAwait(false);
+                using var mail = msg.GetMailMessage(Options.SmtpUser);
+                foreach (var attachment in await ReadAttachmentsAsync(msg.Attachments, cancellationToken).ConfigureAwait(false))
+                    mail.Attachments.Add(attachment);
+                await sendMail(mail, cancellationToken).ConfigureAwait(false);
             }
+        }
+
+        /// <summary>The largest total size of a mail's attachments.</summary>
+        internal const long MaxAttachmentBytes = 10 * 1024 * 1024;
+
+        /// <summary>Where attachments are read from: the node's documents folder; tests replace it.</summary>
+        internal string DocumentsDirectory { get; set; } = NodeDocuments.Folder;
+
+        // Attachments are documents by name; a name that isn't one, or a document that isn't there, fails the command.
+        private async Task<List<Attachment>> ReadAttachmentsAsync(List<string>? names, CancellationToken cancellationToken)
+        {
+            var attachments = new List<Attachment>();
+            long total = 0;
+            foreach (var name in (names ?? []).Where(x => !String.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.Ordinal))
+            {
+                if (!NodeDocuments.IsValidName(name))
+                    throw new ArgumentException($"The attachment '{name}' isn't a document name: use the file name of a document in {NodeDocuments.Folder}.");
+                var path = NodeDocuments.GetPath(DocumentsDirectory, name);
+                if (!File.Exists(path))
+                    throw new InvalidOperationException($"The attachment '{name}' isn't in the node's documents.");
+                var content = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+                total += content.Length;
+                if (total > MaxAttachmentBytes)
+                    throw new InvalidOperationException($"The attachments are larger than {MaxAttachmentBytes / (1024 * 1024)} MB together.");
+                attachments.Add(new Attachment(new MemoryStream(content), name, NodeDocuments.GetContentType(name)));
+            }
+            return attachments;
         }
 
         public override void ConfigureDevice()
@@ -119,7 +149,8 @@ namespace RIoT2.Net.Devices.Catalog
                 {
                     Body = "message body",
                     To = "somebody@somewhare.com",
-                    Subject = "message subject"
+                    Subject = "message subject",
+                    Attachments = []
                 }
             });
 

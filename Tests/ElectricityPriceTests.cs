@@ -66,6 +66,18 @@ public class ElectricityPriceTests
     }
 
     [TestMethod]
+    [DataRow("true", -12.6)]
+    [DataRow("false", -10.0)]
+    public async Task ANegativePriceGetsVatUnlessTheContractSaysOtherwise(string negativePriceVat, double expected)
+    {
+        var (device, http, reports) = Create(new ManualTime(DayStart.AddHours(13).AddMinutes(30)), vat: "25.5", negativePriceVat: negativePriceVat);
+        http.Enqueue(Document(Hours(DayStart, 24, -100m)));
+        await device.StartAsync(default);
+
+        Assert.AreEqual((decimal)expected, reports.Last(x => x.Id == "price-report").Value.GetValue<decimal>());
+    }
+
+    [TestMethod]
     public async Task TheCurrentSlotIsTheSameAsTheOldPositionFormulaInFinnishWinterTime()
     {
         // Before 2.1.0 the price was position ceil(((hour - 1) * 60 + minute + 1) / resolution) of the day, in local time.
@@ -184,7 +196,8 @@ public class ElectricityPriceTests
     private (TestElectricityPrice Device, FakeHttp Http, List<Report> Reports) Create(DateTimeOffset now, string vat = "0", string precision = "1", string? dataFile = null) =>
         Create(new ManualTime(now), vat, precision, dataFile);
 
-    private (TestElectricityPrice Device, FakeHttp Http, List<Report> Reports) Create(ManualTime time, string vat = "0", string precision = "1", string? dataFile = null)
+    private (TestElectricityPrice Device, FakeHttp Http, List<Report> Reports) Create(ManualTime time, string vat = "0", string precision = "1", string? dataFile = null,
+        string negativePriceVat = "")
     {
         var http = new FakeHttp();
         var device = new TestElectricityPrice(http)
@@ -196,7 +209,11 @@ public class ElectricityPriceTests
         device.Initialize(new DeviceConfiguration
         {
             Id = "electricity",
-            DeviceParameters = new() { ["securityToken"] = "t", ["endpoint"] = "https://prices.invalid/api", ["domain"] = "zone", ["vat"] = vat },
+            DeviceParameters = new()
+            {
+                ["securityToken"] = "t", ["endpoint"] = "https://prices.invalid/api", ["domain"] = "zone", ["vat"] = vat,
+                ["negativePriceVat"] = negativePriceVat
+            },
             ReportTemplates =
             [
                 new ReportTemplate { Id = "price-report", Address = "price", Parameters = new() { ["precision"] = precision } },
