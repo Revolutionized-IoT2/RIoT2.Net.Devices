@@ -5,7 +5,9 @@ uploads a plugin zip as a GitHub release asset.
 
 ## [Unreleased]
 
-**New: EV charging cost report** (additive; needs a node with RIoT2.Core 2.5.0; guide:
+## [2.3.0] - 2026-12-01
+
+**New: EV charging cost report** (additive; needs RIoT2.Net.Node 2.5.0, on RIoT2.Core 2.5.0; guide:
 [ev-charging-report.md](https://github.com/Revolutionized-IoT2/.github/blob/main/docs/guides/ev-charging-report.md)).
 
 - Added (DEFA Power): the tariff. `marginPrice`, `transferTariff` (`flat` or `dayNight`), `transferPrice`,
@@ -43,7 +45,7 @@ uploads a plugin zip as a GitHub release asset.
   at most 10 MB together. A name that isn't a plain file name, or a missing file, fails the command.
 - Changed: built on RIoT2.Core 2.5.0 (`NodeDocuments`).
 
-**New: voice satellites** (additive; released as 3.1.0, after 3.0.0).
+**New: voice satellites** (additive).
 
 - Added: **Voice satellite** (`VoiceSatellite`), a Wyoming voice satellite such as an Amazon Echo running
   echo-dot-assist's hassmic with `PROTO=wyoming`. The node keeps one connection to it, finds the end of each request
@@ -73,6 +75,8 @@ uploads a plugin zip as a GitHub release asset.
   finished hour's average, minimum and maximum, time-stamped to the hour); command `refresh`. Each sensor is a Matter
   temperature (and humidity) sensor. Polls every 15 minutes by default; the hourly samples are kept in
   `Data/govee-<hash>.json`.
+
+## [2.2.0] - 2026-11-05
 
 **New: Google Cast speaker** (additive).
 
