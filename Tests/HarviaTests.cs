@@ -311,12 +311,13 @@ public class HarviaTests
     }
 
     [TestMethod]
-    public async Task ThePushSubscribesReconnectsAndRenewsARefusedToken()
+    public async Task ThePushSubscribesAndDeliversWhatItIsPushed()
     {
         var time = new ManualTime();
         var api = new FakeHarvia(time) { AckSockets = false };
         var device = Device(api, time, listen: true, reports: Reports(Harvia.Power, Harvia.Temperature));
-        device.PushSettings = new HarviaPushSettings(TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(1500),
+        // The connections live a minute: the test's pushes can't land on a socket a delayed test thread lets expire.
+        device.PushSettings = new HarviaPushSettings(TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100), TimeSpan.FromMinutes(1),
             TimeSpan.FromMilliseconds(200));
         var reports = Capture(device);
         await device.StartAsync(CancellationToken.None);
@@ -375,13 +376,41 @@ public class HarviaTests
         });
         await WaitFor(() => reports.Any(r => r.Id == Key(Harvia.Temperature) && r.Value.GetValue<double>() == 71));
 
-        await WaitFor(() => socket.Disposed);
-        Assert.AreEqual(2, socket.Sent.Count(m => m.Contains("\"stop\"", StringComparison.Ordinal)), "a planned reconnect ends the subscriptions first");
+        await device.StopAsync(CancellationToken.None);
+        Assert.IsNull(device.Listener);
+    }
 
+    [TestMethod]
+    public async Task ThePushEndsItsSubscriptionsAndConnectsAgainAtTheEndOfItsLifetime()
+    {
+        var time = new ManualTime();
+        var api = new FakeHarvia(time);
+        var device = Device(api, time, listen: true, reports: Reports(Harvia.Power));
+        device.PushSettings = new HarviaPushSettings(TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(3),
+            TimeSpan.FromMinutes(1));
+        await device.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => api.SocketsFor("device").Count >= 2);
+        var first = api.SocketsFor("device")[0];
+        Assert.IsTrue(first.Disposed, "a connection is replaced when its lifetime ends");
+        Assert.AreEqual(first.Starts.Count, first.Sent.Count(m => m.Contains("\"stop\"", StringComparison.Ordinal)), "a planned reconnect ends the subscriptions first");
+
+        await device.StopAsync(CancellationToken.None);
+    }
+
+    [TestMethod]
+    public async Task APushRefusedAsUnauthorizedRenewsTheToken()
+    {
+        var time = new ManualTime();
+        var api = new FakeHarvia(time);
+        var device = Device(api, time, listen: true, reports: Reports(Harvia.Power));
+        device.PushSettings = new HarviaPushSettings(TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(100), TimeSpan.FromMinutes(1),
+            TimeSpan.FromMinutes(1));
+        await device.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => api.SocketsFor("device").Any(s => s.Starts.Count == 2));
         var refreshes = api.Refreshes;
-        var current = api.SocketsFor("device").Last();
-        await WaitFor(() => current.Starts.Count == 2);
-        current.Push(new JsonObject
+        api.SocketsFor("device").Last(s => s.Starts.Count == 2).Push(new JsonObject
         {
             ["type"] = "error",
             ["payload"] = new JsonObject { ["errors"] = new JsonArray(new JsonObject { ["errorType"] = "UnauthorizedException", ["message"] = "expired" }) }
@@ -389,7 +418,6 @@ public class HarviaTests
         await WaitFor(() => api.Refreshes > refreshes);
 
         await device.StopAsync(CancellationToken.None);
-        Assert.IsNull(device.Listener);
     }
 
     [TestMethod]
