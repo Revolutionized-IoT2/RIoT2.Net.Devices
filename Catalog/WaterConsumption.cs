@@ -118,12 +118,23 @@ namespace RIoT2.Net.Devices.Catalog
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _securityToken);
                 using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                    throw new HttpRequestException($"Water meter API returned {(int)response.StatusCode} {response.StatusCode}");
+
                 var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                // An empty or "null" body fails here and is wrapped below, as before.
-                var values = Json.Deserialize<WaterConsumtionJson>(json)!;
+                var values = string.IsNullOrWhiteSpace(json) ? null : Json.Deserialize<WaterConsumtionJson>(json);
+                if (values?.readings == null)
+                {
+                    Logger.LogWarning("Water meter API response contained no readings");
+                    return null;
+                }
+
                 var newValues = new List<WaterConsumptionValue>();
                 foreach (var reading in values.readings)
                 {
+                    if (reading == null || reading.Count < 2)
+                        continue;
+
                     newValues.Add(new WaterConsumptionValue()
                     {
                         Timestamp = Convert.ToDateTime(reading[0]),
@@ -165,6 +176,6 @@ namespace RIoT2.Net.Devices.Catalog
         // Set by the JSON deserializer; a valid payload carries every member.
         public string model { get; set; } = null!;
         public string serialNumber { get; set; } = null!;
-        public List<List<object>> readings { get; set; } = null!;
+        public List<List<object>>? readings { get; set; }
     }
 }

@@ -69,6 +69,44 @@ public class DeviceLifecycleTests
     }
 
     [TestMethod]
+    [DataRow("""{"message":"unauthorized"}""")]
+    [DataRow("null")]
+    [DataRow("""{"model":"m","serialNumber":"s","readings":[["2026-11-02T06:00:00"]]}""")]
+    public async Task WaterConsumptionWithoutUsableReadingsReportsNothingAndStarts(string body)
+    {
+        var http = new FakeHttp();
+        var device = new TestWaterConsumption(http);
+        device.Initialize(Configuration(
+            new() { ["securityToken"] = "token", ["endpoint"] = "https://water.invalid/api" },
+            reports: [new ReportTemplate { Id = "water", Address = "watermeter" }]));
+        var reports = Capture(device);
+
+        var start = device.StartAsync(CancellationToken.None);
+        http.Respond(body);
+        await start;
+
+        Assert.AreEqual(DeviceState.Running, device.State);
+        Assert.IsTrue(reports.IsEmpty);
+    }
+
+    [TestMethod]
+    public async Task WaterConsumptionNamesTheStatusWhenTheMeterApiRejectsTheRequest()
+    {
+        var http = new FakeHttp();
+        var device = new TestWaterConsumption(http);
+        device.Initialize(Configuration(
+            new() { ["securityToken"] = "bad", ["endpoint"] = "https://water.invalid/api" },
+            reports: [new ReportTemplate { Id = "water", Address = "watermeter" }]));
+
+        var start = device.StartAsync(CancellationToken.None);
+        http.Respond("""{"message":"unauthorized"}""", HttpStatusCode.Unauthorized);
+
+        var error = await Assert.ThrowsAsync<Exception>(() => start);
+        Assert.AreEqual(DeviceState.Error, device.State);
+        StringAssert.Contains(error.ToString(), "401");
+    }
+
+    [TestMethod]
     public async Task ElectricityPriceStartIsCancellableWhileThePricesDownload()
     {
         var http = new FakeHttp();
@@ -270,11 +308,11 @@ public class DeviceLifecycleTests
             return _next.Task.WaitAsync(cancellationToken);
         }
 
-        public void Respond(string body)
+        public void Respond(string body, HttpStatusCode status = HttpStatusCode.OK)
         {
             var current = _next;
             _next = Pending<HttpResponseMessage>();
-            current.SetResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+            current.SetResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
         }
     }
 
