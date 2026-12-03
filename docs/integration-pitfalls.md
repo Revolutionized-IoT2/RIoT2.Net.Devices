@@ -176,3 +176,11 @@ pitfalls are in [AGENTS.md](../AGENTS.md); the user-facing notes are in [cloud-d
   once (`Data/voice-satellite-<hash>.keyed`, named by a hash of host, port and key). After that a refused key is an
   error, never a reason to hand the key to whatever answers at the address.
 - Protobuf `ref struct` readers can't live across an `await`: parse a message in a synchronous helper first.
+
+## Water Consumption
+
+- The WRM Systems API returns cumulative readings (m³) whose time stamps carry no offset: they are read as the node's
+  local time. A reading at local midnight ends the day before. A day's use is its last reading less the day before's,
+  so a day without the day before's reading, or where the meter went back (replaced), has no use.
+- With any statistics report the device keeps each day's last reading in `Data/water-<hash>.json` (a hash of the device
+  id). The first start fetches 366 days back; the API's history limit is unknown, so the averages may fill up over time.

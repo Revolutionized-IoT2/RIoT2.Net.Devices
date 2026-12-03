@@ -5,6 +5,12 @@ uploads a plugin zip as a GitHub release asset.
 
 ## [Unreleased]
 
+- Added (Water Consumption): water use statistics from the meter's reading at the end of each local day, kept in
+  `Data/water-<hash>.json`; the first start fetches a year of readings. New reports `today` (litres since local
+  midnight), `average7d`, `average30d` and `average365d` (average litres per day) and `dailyHistory` (a `confirmed`
+  series of the last 30 days' use, `P1D`). Each is sent when it changes. A device with only `watermeter` fetches and
+  reports as before; add the new reports from the template.
+
 - Fixed (Messaging): a mail was lost when the SMTP server had closed the idle connection of the reused client
   (`4.4.2 Timeout - closing connection`). Each mail now uses a new SMTP client (30 s timeout) and is retried twice
   (after 2 s and 5 s) on a transient SMTP or network error; a permanent error is logged once, as before.
