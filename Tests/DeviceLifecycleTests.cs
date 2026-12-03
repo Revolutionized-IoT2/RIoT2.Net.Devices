@@ -208,6 +208,41 @@ public class DeviceLifecycleTests
     }
 
     [TestMethod]
+    public async Task MessagingRetriesTransientSmtpErrorsOnly()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "riot2-mail-" + Guid.NewGuid().ToString("N"));
+        var documents = Path.Combine(folder, "documents");
+        Directory.CreateDirectory(documents);
+        await File.WriteAllTextAsync(Path.Combine(documents, "report.csv"), "a;b");
+        try
+        {
+            var device = new TestMessaging { DocumentsDirectory = documents, Completes = true, MailRetryDelays = [TimeSpan.Zero, TimeSpan.Zero] };
+            device.Initialize(Configuration(new() { ["smtp_Server"] = "smtp.invalid", ["smtp_User"] = "riot2@example.com", ["smtp_Password"] = "pw" },
+                commands: [new CommandTemplate { Id = "mail", Address = "mail" }]));
+            await device.StartAsync(CancellationToken.None);
+            const string mail = """{"to":"a@example.com","subject":"s","body":"b","attachments":["report.csv"]}""";
+
+            device.Failures.Enqueue(new SmtpException(SmtpStatusCode.LocalErrorInProcessing, "4.4.2 Timeout - closing connection."));
+            await device.ExecuteCommandAsync("mail", mail, CancellationToken.None);
+            Assert.HasCount(2, device.Sent, "a transient error is retried");
+            CollectionAssert.AreEqual(new long[] { 0, 0 }, device.AttachmentPositions, "the attachment is read from the start again");
+
+            device.Failures.Enqueue(new SmtpException(SmtpStatusCode.MailboxUnavailable, "5.1.1 No such user."));
+            await device.ExecuteCommandAsync("mail", mail, CancellationToken.None);
+            Assert.HasCount(3, device.Sent, "a permanent error isn't retried");
+
+            for (var i = 0; i < 3; i++)
+                device.Failures.Enqueue(new IOException("connection closed"));
+            await device.ExecuteCommandAsync("mail", mail, CancellationToken.None);
+            Assert.HasCount(6, device.Sent, "the retries stop after two");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public async Task MessagingAttachesDocumentsByNameOnly()
     {
         var folder = Path.Combine(Path.GetTempPath(), "riot2-mail-" + Guid.NewGuid().ToString("N"));
@@ -352,11 +387,21 @@ public class DeviceLifecycleTests
     private sealed class TestMessaging() : Messaging(NullLogger.Instance)
     {
         public ConcurrentQueue<MailMessage> Sent { get; } = new();
+        public ConcurrentQueue<Exception> Failures { get; } = new();
+        public List<long> AttachmentPositions { get; } = [];
+        public bool Completes { get; set; }
 
         internal override Task SendMailAsync(SmtpClient client, MailMessage message, CancellationToken cancellationToken)
         {
             Sent.Enqueue(message);
-            return Task.Delay(Timeout.Infinite, cancellationToken);
+            foreach (var attachment in message.Attachments)
+            {
+                AttachmentPositions.Add(attachment.ContentStream.Position);
+                attachment.ContentStream.Position = attachment.ContentStream.Length;
+            }
+            if (Failures.TryDequeue(out var failure))
+                return Task.FromException(failure);
+            return Completes ? Task.CompletedTask : Task.Delay(Timeout.Infinite, cancellationToken);
         }
     }
 

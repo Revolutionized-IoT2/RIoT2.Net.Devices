@@ -33,7 +33,6 @@ namespace RIoT2.Net.Devices.Catalog
     public class Messaging : AsyncDeviceBase<MessagingOptions>, IAsyncCommandDevice, IDeviceWithConfiguration
     {
         private GoogleOAuth2? _authentication;
-        private SmtpClient? _smtpClient;
         private const string _serviceAccountFile = "Data/service_account.json";
 
         public Messaging(ILogger logger) : base(logger) 
@@ -94,9 +93,6 @@ namespace RIoT2.Net.Devices.Catalog
 
         public override void ConfigureDevice()
         {
-            _smtpClient = null;
-            configureSmtpClient();
-
             var serviceAccountJson = readServiceAccount();
 
             if (!String.IsNullOrEmpty(serviceAccountJson))
@@ -161,22 +157,52 @@ namespace RIoT2.Net.Devices.Catalog
             return deviceConfiguration;
         }
 
+        /// <summary>How long to wait before each retry of a mail that failed with a transient error; tests shorten it.</summary>
+        internal TimeSpan[] MailRetryDelays { get; set; } = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)];
+
         private async Task sendMail(MailMessage msg, CancellationToken cancellationToken)
         {
-            try
+            if (!isMailConfigured())
+                return;
+
+            for (var attempt = 1; ; attempt++)
             {
-                if (_smtpClient != null)
-                    await SendMailAsync(_smtpClient, msg, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception x)
-            {
-                Logger.LogError(x, "Error while sending mail");
+                try
+                {
+                    // A failed attempt may have read the attachments.
+                    foreach (var attachment in msg.Attachments.Where(x => x.ContentStream.CanSeek))
+                        attachment.ContentStream.Position = 0;
+
+                    // A new client per mail: the server closes an idle connection a reused client would still hold.
+                    using var client = createSmtpClient();
+                    await SendMailAsync(client, msg, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception x) when (attempt <= MailRetryDelays.Length && isTransientMailError(x))
+                {
+                    Logger.LogWarning(x, "Transient error while sending mail (attempt {attempt}); retrying", attempt);
+                    await Task.Delay(MailRetryDelays[attempt - 1], cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception x)
+                {
+                    Logger.LogError(x, "Error while sending mail (attempt {attempt})", attempt);
+                    return;
+                }
             }
         }
+
+        private static bool isTransientMailError(Exception x) => x switch
+        {
+            SmtpException s => s.StatusCode is SmtpStatusCode.ServiceNotAvailable or SmtpStatusCode.MailboxBusy
+                or SmtpStatusCode.LocalErrorInProcessing or SmtpStatusCode.InsufficientStorage or SmtpStatusCode.GeneralFailure
+                || s.InnerException is IOException,
+            IOException => true,
+            _ => false
+        };
         private async Task<string?> sendFBMessage(FirebaseServiceMessage msg, CancellationToken cancellationToken)
         {
             string? retVal = null;
@@ -206,23 +232,21 @@ namespace RIoT2.Net.Devices.Catalog
             }
             return retVal;
         }
-        private bool configureSmtpClient()
+        private bool isMailConfigured() =>
+            !String.IsNullOrEmpty(Options.SmtpServer) &&
+            !String.IsNullOrEmpty(Options.SmtpUser) &&
+            !String.IsNullOrEmpty(Options.SmtpPassword);
+
+        private SmtpClient createSmtpClient() => new SmtpClient
         {
-            if (String.IsNullOrEmpty(Options.SmtpServer) ||
-                String.IsNullOrEmpty(Options.SmtpUser) ||
-                String.IsNullOrEmpty(Options.SmtpPassword))
-                return false;
-
-            _smtpClient = new SmtpClient();
-            _smtpClient.Host = Options.SmtpServer;
-            _smtpClient.Port = Options.SmtpPort;
-            _smtpClient.UseDefaultCredentials = false;
-            _smtpClient.DeliveryMethod = SmtpDeliveryMethod.Network;
-            _smtpClient.EnableSsl = true;
-            _smtpClient.Credentials = new NetworkCredential(Options.SmtpUser, Options.SmtpPassword);
-
-            return true;
-        }
+            Host = Options.SmtpServer,
+            Port = Options.SmtpPort,
+            UseDefaultCredentials = false,
+            DeliveryMethod = SmtpDeliveryMethod.Network,
+            EnableSsl = true,
+            Timeout = 30_000,
+            Credentials = new NetworkCredential(Options.SmtpUser, Options.SmtpPassword)
+        };
         // ConfigureDevice is synchronous; a small local file is read directly.
         private string? readServiceAccount() 
         {

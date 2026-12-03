@@ -5,6 +5,10 @@ uploads a plugin zip as a GitHub release asset.
 
 ## [Unreleased]
 
+- Fixed (Messaging): a mail was lost when the SMTP server had closed the idle connection of the reused client
+  (`4.4.2 Timeout - closing connection`). Each mail now uses a new SMTP client (30 s timeout) and is retried twice
+  (after 2 s and 5 s) on a transient SMTP or network error; a permanent error is logged once, as before.
+
 ## [2.3.0] - 2026-12-01
 
 **New: EV charging cost report** (additive; needs RIoT2.Net.Node 2.5.0, on RIoT2.Core 2.5.0; guide:
