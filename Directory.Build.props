@@ -36,7 +36,7 @@
        keep plan M11 from regressing: VSTHRD002 (synchronous wait), VSTHRD100/VSTHRD101 (async void),
        VSTHRD110 (unobserved task). Analyzer only: it adds no package dependency. -->
   <ItemGroup Condition="'$(ManagePackageVersionsCentrally)' == 'true'">
-    <GlobalPackageReference Include="Microsoft.VisualStudio.Threading.Analyzers" Version="18.12.1" />
+    <GlobalPackageReference Include="Microsoft.VisualStudio.Threading.Analyzers" Version="18.13.4" />
   </ItemGroup>
 
   <!-- Repository-specific settings live in Directory.Build.repo.props, so this file stays identical. -->

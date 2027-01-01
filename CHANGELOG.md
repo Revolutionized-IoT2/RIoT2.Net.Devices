@@ -11,6 +11,7 @@ uploads a plugin zip as a GitHub release asset.
 - Fixed (Water Consumption): a failed download was logged twice; a timeout says so.
 - Fixed (DEFA Power): CloudCharge's HTML error pages are no longer copied into the log.
 - Updated to `RIoT2.Core.*` 2.6.0. With Node 2.6.0, a device that fails is restarted automatically.
+- Updated: FluentFTP 55.1.0 and Google.Apis.Auth 1.80.0.
 - Added (Water Consumption): water use statistics from the meter's reading at the end of each local day, kept in
   `Data/water-<hash>.json`; the first start fetches a year of readings. New reports `today` (litres since local
   midnight), `average7d`, `average30d` and `average365d` (average litres per day) and `dailyHistory` (a `confirmed`
