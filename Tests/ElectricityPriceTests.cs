@@ -184,6 +184,19 @@ public class ElectricityPriceTests
     }
 
     [TestMethod]
+    [DataRow(HttpStatusCode.BadGateway, "<html><body>502 Bad Gateway</body></html>", "ENTSO-E answered 502 Bad Gateway.")]
+    [DataRow(HttpStatusCode.OK, "Service under maintenance", "ENTSO-E answered 200 OK with something that isn't XML.")]
+    public async Task AnAnswerThatIsNotPricesSaysWhatENTSOEAnswered(HttpStatusCode status, string body, string reason)
+    {
+        var (device, http, _) = Create(DayStart.AddHours(5));
+        http.Enqueue(body, status);
+
+        await Assert.ThrowsAsync<Exception>(() => device.StartAsync(default));
+
+        Assert.AreEqual($"Could not load electricity prices: {reason}", device.StateMessage);
+    }
+
+    [TestMethod]
     public void TheTemplateDeclaresThePricesSeries()
     {
         var template = new ElectricityPrice(NullLogger.Instance).GetConfigurationTemplate();
@@ -249,21 +262,21 @@ public class ElectricityPriceTests
 
     internal sealed class FakeHttp
     {
-        private readonly Queue<string?> _answers = new();
+        private readonly Queue<(string Body, HttpStatusCode Status)?> _answers = new();
 
         public List<HttpRequestMessage> Requests { get; } = [];
 
-        public void Enqueue(string body) => _answers.Enqueue(body);
+        public void Enqueue(string body, HttpStatusCode status = HttpStatusCode.OK) => _answers.Enqueue((body, status));
 
         public void Fail() => _answers.Enqueue(null);
 
         public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Requests.Add(request);
-            var body = _answers.Count > 0 ? _answers.Dequeue() : null;
-            if (body == null)
+            var answer = _answers.Count > 0 ? _answers.Dequeue() : null;
+            if (answer is not var (body, status))
                 throw new HttpRequestException("offline");
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
         }
     }
 

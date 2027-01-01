@@ -433,7 +433,8 @@ namespace RIoT2.Net.Devices.Services.DefaPower
             catch (JsonException)
             {
             }
-            message ??= body.Length > 200 ? body[..200] : body;
+            // A proxy's HTML error page says nothing the status doesn't.
+            message ??= body.TrimStart().StartsWith('<') ? "" : body.Length > 200 ? body[..200] : body;
             var text = $"CloudCharge answered {status} {response.ReasonPhrase} for {what}. {message}".TrimEnd();
             if (status >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout)
                 throw new CloudChargeUnavailableException(text);

@@ -224,10 +224,14 @@ namespace RIoT2.Net.Devices.Catalog
             {
                 throw;
             }
+            // The callers log these; the message becomes the device's state message.
+            catch (OperationCanceledException x)
+            {
+                throw new TimeoutException("Could not load water consumption: the API didn't answer in time.", x);
+            }
             catch (Exception x)
             {
-                Logger.LogError(x, "Could not load water consumption from WebAPI");
-                throw new Exception("Error loading Consumption from API", x);
+                throw new InvalidOperationException($"Could not load water consumption: {x.Message}", x);
             }
         }
 

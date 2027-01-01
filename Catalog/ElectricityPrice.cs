@@ -256,7 +256,8 @@ namespace RIoT2.Net.Devices.Catalog
                 catch (Exception x)
                 {
                     // Today's prices are still here: keep them and try again later.
-                    Logger.LogWarning(x, "Could not load tomorrow's electricity prices");
+                    Logger.LogWarning("Could not load tomorrow's electricity prices: {Reason}", x.Message);
+                    Logger.LogDebug(x, "Could not load tomorrow's electricity prices");
                 }
                 return;
             }
@@ -265,27 +266,16 @@ namespace RIoT2.Net.Devices.Catalog
 
         private async Task LoadAsync(CancellationToken cancellationToken)
         {
-            try
+            if (File.Exists(DataFile))
             {
-                if (File.Exists(DataFile))
+                var cache = PriceCache.Read(await File.ReadAllTextAsync(DataFile, cancellationToken).ConfigureAwait(false));
+                if (cache != null && cache.Domain == _domain && cache.Slots.Count > 0)
                 {
-                    var cache = PriceCache.Read(await File.ReadAllTextAsync(DataFile, cancellationToken).ConfigureAwait(false));
-                    if (cache != null && cache.Domain == _domain && cache.Slots.Count > 0)
-                    {
-                        _prices = cache.Slots.OrderBy(x => x.Start).ToList();
-                        _issuedAt = cache.FetchedAt;
-                    }
+                    _prices = cache.Slots.OrderBy(x => x.Start).ToList();
+                    _issuedAt = cache.FetchedAt;
                 }
-                await UpdateAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception x)
-            {
-                throw new Exception("Could not load Electricity Prices", x);
-            }
+            await UpdateAsync(cancellationToken).ConfigureAwait(false);
         }
 
         private async Task DownloadAsync(CancellationToken cancellationToken)
@@ -302,10 +292,22 @@ namespace RIoT2.Net.Devices.Catalog
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
                 var xml = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                // ENTSO-E explains a refusal (also with an error status) in an acknowledgement document.
                 var acknowledgement = EntsoePrices.Acknowledgement(xml);
                 if (acknowledgement != null)
                     throw new InvalidOperationException($"ENTSO-E sent no prices: {acknowledgement}");
-                var prices = EntsoePrices.Parse(xml);
+                var status = $"{(int)response.StatusCode} {response.ReasonPhrase}";
+                if (!response.IsSuccessStatusCode)
+                    throw new HttpRequestException($"ENTSO-E answered {status}.", null, response.StatusCode);
+                List<PriceSlot> prices;
+                try
+                {
+                    prices = EntsoePrices.Parse(xml);
+                }
+                catch (System.Xml.XmlException x)
+                {
+                    throw new InvalidOperationException($"ENTSO-E answered {status} with something that isn't XML.", x);
+                }
                 if (prices.Count == 0)
                     throw new InvalidOperationException("ENTSO-E sent no prices.");
 
@@ -315,14 +317,14 @@ namespace RIoT2.Net.Devices.Catalog
                 _issuedAt = now;
                 await SaveAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException x) when (!cancellationToken.IsCancellationRequested)
             {
-                throw;
+                throw new TimeoutException("Could not load electricity prices: ENTSO-E didn't answer in time.", x);
             }
-            catch (Exception x) 
+            // Logged where it is handled; the message becomes the device's state message.
+            catch (Exception x) when (x is not OperationCanceledException)
             {
-                Logger.LogError(x, "Could not load Electricity Prices from WebAPI");
-                throw new Exception("Could not load Electricity Prices from WebAPI", x);
+                throw new InvalidOperationException($"Could not load electricity prices: {x.Message}", x);
             }
         }
 

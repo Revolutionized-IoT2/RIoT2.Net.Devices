@@ -5,6 +5,12 @@ uploads a plugin zip as a GitHub release asset.
 
 ## [Unreleased]
 
+- Fixed (Electricity Price): an answer from ENTSO-E that isn't XML (a 502 page, maintenance) logged an XML parse error;
+  the log and the device's message now say what ENTSO-E answered. Each failure is logged once; a failure to get
+  tomorrow's prices without a stack trace.
+- Fixed (Water Consumption): a failed download was logged twice; a timeout says so.
+- Fixed (DEFA Power): CloudCharge's HTML error pages are no longer copied into the log.
+- Updated to `RIoT2.Core.*` 2.6.0. With Node 2.6.0, a device that fails is restarted automatically.
 - Added (Water Consumption): water use statistics from the meter's reading at the end of each local day, kept in
   `Data/water-<hash>.json`; the first start fetches a year of readings. New reports `today` (litres since local
   midnight), `average7d`, `average30d` and `average365d` (average litres per day) and `dailyHistory` (a `confirmed`
